@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "20261217b";
+  const APP_VERSION = "20261217c";
   const WEEK_STARTS_ON = 1;
   const CLOUD_SYNC_DEBOUNCE_MS = 450;
   const CLOUD_PULL_INTERVAL_MS = 45000;
@@ -580,6 +580,24 @@
         navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch(() => {
           // Online use still works when the browser disallows offline storage.
         });
+      });
+      // The new worker normally moves open pages to the new release itself.
+      // Where the browser can't do that (some iPhone versions), reload here.
+      const startedUnderWorker = Boolean(navigator.serviceWorker.controller);
+      let updateReload = 0;
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (!startedUnderWorker || updateReload) return;
+        updateReload = window.setTimeout(() => window.location.reload(), 1500);
+      });
+      // Phones usually resume the app instead of starting it again, which
+      // skips the browser's own update check. Check when the app comes back.
+      let lastUpdateCheck = Date.now();
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden || Date.now() - lastUpdateCheck < 60000) return;
+        lastUpdateCheck = Date.now();
+        navigator.serviceWorker.getRegistration()
+          .then((registration) => registration?.update())
+          .catch(() => { /* Offline: the next visit checks again. */ });
       });
     }
     refs.folderToggles.forEach((input) => {

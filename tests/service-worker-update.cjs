@@ -18,7 +18,8 @@ const deferred = () => {
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 function harness(options = {}) {
   const events = [], listeners = new Map();
-  const context = { URL, Promise, console, self: {
+  class Request { constructor(url, init = {}) { this.url = url; this.cache = init.cache; } }
+  const context = { URL, Promise, console, Request, self: {
     addEventListener: (name, handler) => listeners.set(name, handler),
     skipWaiting: async () => { events.push(['skipWaiting']); },
     clients: {
@@ -29,7 +30,11 @@ function harness(options = {}) {
     keys: async () => { events.push(['keys']); return options.keys || ['old-cache', 'unrelated-old-cache']; },
     delete: key => { events.push(['delete', key]); return options.remove ? options.remove(key) : Promise.resolve(true); },
     open: async key => { events.push(['open', key]); return {
-      addAll: assets => { events.push(['addAll', copy(assets)]); return options.addAll ? options.addAll(assets) : Promise.resolve(); },
+      addAll: assets => {
+        events.push(['addAll', assets.map(asset => typeof asset === 'string' ? asset : asset.url)]);
+        events.push(['addAllModes', assets.map(asset => typeof asset === 'string' ? 'default' : asset.cache)]);
+        return options.addAll ? options.addAll(assets) : Promise.resolve();
+      },
     }; },
   } };
   vm.createContext(context);
@@ -96,6 +101,7 @@ async function test(name, run) { await run(); console.log(`ok ${++passed} - ${na
     assert.ok(assets.includes('./index.html'));
     assert.ok(assets.includes(`./app.js?v=${h.version}`));
     assert.ok(assets.includes(`./sync-merge.js?v=${h.version}`));
+    assert.ok(h.events.find(e=>e[0]==='addAllModes')[1].every(mode => mode === 'reload'), 'Precache must bypass the HTTP cache');
     for (const match of html.matchAll(/<script\b[^>]*\bsrc="(\.\/[^\"]+)"/g)) assert.ok(assets.includes(match[1]), `Missing precached script: ${match[1]}`);
     cached.resolve(); await installation;
     assert.equal(h.events.filter(e=>e[0]==='skipWaiting').length,1);
@@ -115,6 +121,9 @@ async function test(name, run) { await run(); console.log(`ok ${++passed} - ${na
     assert.match(app, /window\.history\.replaceState\(null, "", url\.href\)/);
     assert.match(app, /serviceWorker\.register\("\.\/sw\.js",\s*\{\s*updateViaCache:\s*"none"\s*\}\)/);
     assert.ok(app.indexOf('window.history.replaceState(null, "", url.href)') < app.indexOf('navigator.serviceWorker.register('));
+    assert.match(app, /addEventListener\("controllerchange"/);
+    assert.match(app, /if \(!startedUnderWorker \|\| updateReload\) return;/);
+    assert.match(app, /registration\?\.update\(\)/);
   });
   console.log(`${passed} service worker update tests passed`);
 })().catch(error=>{console.error(error);process.exitCode=1;});
