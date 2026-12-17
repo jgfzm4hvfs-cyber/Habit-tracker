@@ -891,7 +891,7 @@
   // View
   // ---------------------------------------------------------------------------
   let host = null;
-  let ui = { soreOpen: false, sore: [], undo: null, confirmFinish: false, detailId: "", notice: "" };
+  let ui = { soreOpen: false, sore: [], undo: null, confirmFinish: false, confirm: "", detailId: "", notice: "" };
   let tickTimer = 0;
 
   const icons = {
@@ -966,7 +966,7 @@
     if (!host.root) throw new Error("Train mount root is missing");
     host.root.innerHTML = buildMarkup();
     host.root.addEventListener("click", onClick);
-    $("tr-dialog").addEventListener("close", () => { ui.detailId = ""; ui.confirmFinish = false; });
+    $("tr-dialog").addEventListener("close", () => { ui.detailId = ""; ui.confirmFinish = false; ui.confirm = ""; });
     if (!host.root.hidden) render();
   }
 
@@ -1059,7 +1059,7 @@
           ${started}
           <button type="button" class="am-button am-button-primary" data-tr-action="finish">${done ? `Finish · ${done} done` : "Finish workout"}</button>
         </div>
-        ${stale ? '<button type="button" class="tr-discard" data-tr-action="discard">Discard this workout</button>' : ""}
+        <button type="button" class="tr-discard" data-tr-action="cancel">Cancel workout</button>
       </section>`;
   }
 
@@ -1159,6 +1159,58 @@
     if (!dialog.open) dialog.showModal();
   }
 
+  function hasBegun(plan) {
+    return Boolean(plan && (plan.startedAt || plan.blocks.some(block => block.items.some(item => item.done))));
+  }
+
+  function openConfirm(kind) {
+    const plan = state().current;
+    if (!plan) return;
+    const copy = kind === "rebuild"
+      ? { title: "Build a different workout?", text: "This one hasn't been logged. It will be replaced.", yes: "Build new", no: "Keep this one" }
+      : { title: "Cancel workout?", text: hasBegun(plan) ? "Nothing gets logged. You go back to picking how much time you have." : "You go back to picking how much time you have.", yes: "Cancel workout", no: "Keep workout" };
+    ui.confirm = kind;
+    $("tr-dialog-title").textContent = copy.title;
+    $("tr-dialog-body").innerHTML = `
+      <div class="tr-finish">
+        <p class="am-dialog-intro">${copy.text}</p>
+        <div class="am-form-actions">
+          <button type="button" class="am-button am-button-secondary" data-tr-action="confirm-no">${copy.no}</button>
+          <button type="button" class="am-button ${kind === "rebuild" ? "am-button-primary" : "am-button-danger"}" data-tr-action="confirm-yes" data-tr-kind="${kind}">${copy.yes}</button>
+        </div>
+      </div>`;
+    const dialog = $("tr-dialog");
+    if (!dialog.open) dialog.showModal();
+    dialog.querySelector('[data-tr-action="confirm-no"]')?.focus();
+  }
+
+  function rebuild() {
+    const slice = state();
+    const plan = slice.current;
+    if (!plan) return;
+    const exercise = typeof host.getExercise === "function" ? host.getExercise() : null;
+    const avoid = plan.blocks.flatMap(block => block.items.map(item => item.ex));
+    const next = generate({ minutes: plan.minutes, pace: slice.pace, sore: plan.sore, status: muscleStatus(slice, exercise, today()), lastUsed: lastUsedMap(slice), avoid, date: today() });
+    if (!next.blocks.length) return;
+    slice.current = next;
+    commit("New workout built.");
+  }
+
+  function cancelWorkout() {
+    const slice = state();
+    const plan = slice.current;
+    if (!plan) return;
+    ui.sore = (plan.sore || []).slice();
+    ui.soreOpen = ui.sore.length > 0;
+    ui.notice = "";
+    slice.current = null;
+    commit("Workout cancelled. Nothing was logged.");
+    // The shared dialog code restores the old scroll position when the dialog
+    // closes, so scroll back to the time choices just after that.
+    if (typeof window.setTimeout === "function" && typeof window.scrollTo === "function") window.setTimeout(() => window.scrollTo({ top: 0, behavior: "smooth" }), 60);
+    host.root.querySelector('[data-tr-action="build"]')?.focus({ preventScroll: true });
+  }
+
   function closeDialog() {
     const dialog = $("tr-dialog");
     if (dialog?.open) dialog.close();
@@ -1218,15 +1270,9 @@
       commit();
       host.root.querySelector(".tr-plan h3")?.focus?.({ preventScroll: true });
     } else if (action === "rebuild") {
-      const plan = slice.current;
-      if (!plan) return;
-      if ((plan.startedAt || plan.blocks.some(b => b.items.some(i => i.done))) && typeof window.confirm === "function" && !window.confirm("Build a different workout? This one hasn't been logged.")) return;
-      const exercise = typeof host.getExercise === "function" ? host.getExercise() : null;
-      const avoid = plan.blocks.flatMap(block => block.items.map(item => item.ex));
-      const next = generate({ minutes: plan.minutes, pace: slice.pace, sore: plan.sore, status: muscleStatus(slice, exercise, today()), lastUsed: lastUsedMap(slice), avoid, date: today() });
-      if (!next.blocks.length) return;
-      slice.current = next;
-      commit("New workout built.");
+      if (!slice.current) return;
+      if (hasBegun(slice.current)) openConfirm("rebuild");
+      else rebuild();
     } else if (action === "open") {
       openDetail(button.dataset.trItem);
     } else if (action === "done") {
@@ -1251,10 +1297,15 @@
       finish("all");
     } else if (action === "finish-done") {
       finish("done");
-    } else if (action === "discard") {
-      if (typeof window.confirm === "function" && !window.confirm("Discard this workout without logging it?")) return;
-      slice.current = null;
-      commit("Workout discarded.");
+    } else if (action === "cancel") {
+      openConfirm("cancel");
+    } else if (action === "confirm-no") {
+      closeDialog();
+    } else if (action === "confirm-yes") {
+      const kind = button.dataset.trKind;
+      closeDialog();
+      if (kind === "rebuild") rebuild();
+      else cancelWorkout();
     } else if (action === "swap") {
       const item = findItem(slice.current, button.dataset.trItem);
       if (!item || !LIBRARY[button.dataset.trEx]) return;
