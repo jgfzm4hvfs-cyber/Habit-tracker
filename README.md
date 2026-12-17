@@ -1,12 +1,13 @@
 # Discipline OS
 
-A habit tracker with Habits, Exercise, Caffeine, and Amulet, backed by Google Sheets sync.
+A habit tracker with Habits, Exercise, Train, Caffeine, and Amulet, backed by Google Sheets sync.
 
 ## Included
 
 - Habits: daily check-offs, notes, weekly-goal charts, and a yearly history grid
 - Exercise: meals, calorie/protein goals, workout sessions and PRs, body weight, and history
 - Caffeine: cup logging, daily limits, and intake history
+- Train: builds today's gym workout from the time available and what each muscle still needs this week
 - Amulet: rewarded habits, virtual KR wallet, wishlist, and purchases
 - An account menu with folder visibility, today's habits, and a separate habit editor
 - Google Sign-In and Google Sheets sync, with a local cache for fast startup
@@ -52,6 +53,17 @@ Money is stored as integer øre. The wallet is derived from its transaction ledg
 
 Before publishing an asset change, update the version query strings in `index.html` and `sw.js`, add new offline assets to `APP_ASSETS`, and bump `CACHE_NAME`. Stage only intended files explicitly. Keep credentials out of commits. Local changes appear on the hosted website after they are committed/pushed and GitHub Pages finishes deployment.
 
+## Train
+
+Train builds one gym session at a time. Pick 30–90 minutes (and optionally sore muscles), and it chooses exercises, sets, rep ranges, supersets and warm-up sets. Nothing is logged per set: **Finish workout** records the session and adds a normal session entry (with a `trainId`) to the Exercise folder, so "Days since last trained" stays current. Undo removes both.
+
+- `train.js` owns the feature and its `state.training` slice (`minutes`, learned `pace`, today's `current` plan, finished `sessions`); `train.css` scopes its design. It reuses Amulet's dialog and button styles.
+- Muscle needs come from the last 7 days: finished Train sessions count exactly (a direct set is 1, an assisting set 0.5); Exercise-folder logs count as a typical session per muscle group, shown with ≈. A lift logged on the same day as a Train session is treated as part of it.
+- The builder scores each exercise by growth value per minute: weekly targets per muscle with diminishing returns, at most 8 direct sets per muscle per session, recovery (big muscles about 48 h, small ones sooner), Mike's priorities (legs, lats, side delts) and preferences from his training doc. Quads and chest start with a squat or press. Pairs never share a muscle; overhead triceps work only follows pressing or pushdowns.
+- Warm-ups follow session order: the first exercise for a muscle gets the full ramp, later ones less. Weights are shown in kg when the Exercise folder has a matching logged lift, otherwise as a percentage.
+- Time estimates learn from real session length when **Start** is used. Calves are deliberately not in the library.
+- The folder is added once to saved data that predates it (`introducedTopTabs`); hiding it in Menu → Visible folders sticks.
+
 ## Checks
 
 Run the money/history and sync regression checks with Node (no dependencies needed):
@@ -63,6 +75,8 @@ node tests/startup.cjs
 node tests/service-worker.cjs
 node tests/core-ux.cjs
 node tests/interface.cjs
+TZ=Europe/Oslo node tests/train-model.cjs
+TZ=Europe/Oslo node tests/train-integration.cjs
 ```
 
 The checks use isolated in-memory data and never contact your Google Sheet. Phone layouts were also checked at 320, 393 and 402 pixels wide, with desktop at 1280 pixels.
@@ -73,6 +87,6 @@ The app shows its saved state immediately and syncs with Google Sheets in the ba
 
 ## Shared interface
 
-`ui.css` and `ui.js` refine navigation, forms, dialog focus and scroll behavior across all four trackers. Keep new dialogs outside `.app-column`, label their headings, and use `data-dialog-dismiss` for their close button. Feature handlers own Save/Cancel and data changes. Google account entry uses Google's rendered sign-in buttons in both the banner and menu; One Tap is not used as the button action.
+`ui.css` and `ui.js` refine navigation, forms, dialog focus and scroll behavior across all five folders. Keep new dialogs outside `.app-column`, label their headings, and use `data-dialog-dismiss` for their close button. Feature handlers own Save/Cancel and data changes. Google account entry uses Google's rendered sign-in buttons in both the banner and menu; One Tap is not used as the button action.
 
 Wallet withdrawals now appear with wishlist purchases in Purchased and can be undone there. Undo reverses the original amount only once.

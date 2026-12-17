@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "20261024a";
+  const APP_VERSION = "20261217a";
   const WEEK_STARTS_ON = 1;
   const CLOUD_SYNC_DEBOUNCE_MS = 450;
   const CLOUD_PULL_INTERVAL_MS = 45000;
@@ -135,7 +135,10 @@
   // Caffeine: a "cup" is the unit the user logs in (quarter / half / whole).
   // ~95 mg is the common figure for a 240 ml brewed coffee, used only to show
   // an informative mg number next to the cup count.
-  const TOP_TABS = ["habits", "exercise", "caffeine", "amulet"];
+  const TOP_TABS = ["habits", "exercise", "train", "caffeine", "amulet"];
+  // Folders added after launch start visible once; hiding them afterwards sticks.
+  const INTRODUCED_TOP_TABS = ["train"];
+  const Train = window.Train && typeof window.Train.mount === "function" ? window.Train : null;
   const CAFFEINE_MG_PER_CUP = 95;
   const DEFAULT_CAFFEINE_GOAL_CUPS = 4;
   const CAFFEINE_MAX_CUPS_PER_DAY = 40;
@@ -387,6 +390,7 @@
     exerciseApp: byId("exerciseApp"),
     caffeineApp: byId("caffeineApp"),
     amuletApp: byId("amuletApp"),
+    trainApp: byId("trainApp"),
     folderToggles: Array.from(document.querySelectorAll("[data-folder-toggle]")),
 
     // Snapshot
@@ -529,6 +533,21 @@
     toast: showToast,
   });
 
+  if (Train && refs.trainApp) {
+    Train.mount({
+      root: refs.trainApp,
+      getState: () => state.training,
+      getExercise: () => state.exercise,
+      commit: () => persistState(),
+      toast: showToast,
+      logWorkout: logTrainWorkout,
+      removeWorkout: removeTrainWorkouts,
+    });
+  } else {
+    document.querySelector('[data-top-tab="train"]')?.remove();
+    document.querySelector('[data-folder-toggle="train"]')?.closest("label")?.remove();
+  }
+
   initialize();
 
   function initialize() {
@@ -602,6 +621,7 @@
       if (document.hidden) return;
       if (refreshCalendarDay()) renderAll();
       else if (state.activeTopTab === "amulet") window.Amulet.render();
+      else if (state.activeTopTab === "train" && Train) Train.render();
     }, 60000);
     // Scroll-aware top bar (glass gets more opaque on scroll).
     const topBar = document.querySelector(".top-bar");
@@ -1000,6 +1020,7 @@
     if (state.activeTopTab === "exercise") renderExerciseDashboard();
     else if (state.activeTopTab === "caffeine") renderCaffeineDashboard();
     else if (state.activeTopTab === "amulet") window.Amulet.render();
+    else if (state.activeTopTab === "train" && Train) Train.render();
     else {
       renderProgressTop();
       renderMainContent();
@@ -2543,6 +2564,7 @@
 
   function hasMeaningfulLocalData() {
     return getTotalCompletions() > 0 || Object.keys(state.dayNotes).length > 0 || window.Amulet.hasData(state.amulet)
+      || Boolean(Train && Train.hasData(state.training))
       || [state.exercise.meals, state.exercise.workouts, state.exercise.weights, state.caffeine.entries]
         .some(records => Object.values(records).some(value => Array.isArray(value) ? value.length > 0 : value != null));
   }
@@ -2597,11 +2619,18 @@
     next.sidebarMode = next.sidebarMode === "analytics" ? "analytics" : "daily";
     next.viewMode = ["week", "heatmap"].includes(next.viewMode) ? next.viewMode : "week";
     next.activeTopTab = TOP_TABS.includes(next.activeTopTab) ? next.activeTopTab : "habits";
-    next.visibleTopTabs = Array.isArray(next.visibleTopTabs)
-      ? TOP_TABS.filter((tab) => next.visibleTopTabs.includes(tab)) : [...TOP_TABS];
+    const introduced = Array.isArray(next.introducedTopTabs) ? next.introducedTopTabs.filter((tab) => INTRODUCED_TOP_TABS.includes(tab)) : [];
+    if (Array.isArray(next.visibleTopTabs)) {
+      const savedVisible = next.visibleTopTabs.slice();
+      INTRODUCED_TOP_TABS.forEach((tab) => { if (!introduced.includes(tab) && !savedVisible.includes(tab)) savedVisible.push(tab); });
+      next.visibleTopTabs = TOP_TABS.filter((tab) => savedVisible.includes(tab));
+    } else next.visibleTopTabs = [...TOP_TABS];
+    next.introducedTopTabs = [...INTRODUCED_TOP_TABS];
+    if (!Train) next.visibleTopTabs = next.visibleTopTabs.filter((tab) => tab !== "train");
     if (!next.visibleTopTabs.length) next.visibleTopTabs = [...TOP_TABS];
     if (!next.visibleTopTabs.includes(next.activeTopTab)) next.activeTopTab = next.visibleTopTabs[0];
     next.amulet = window.Amulet.normalize(next.amulet);
+    if (Train) next.training = Train.normalize(next.training);
     next.exercise = normalizeExerciseSlice(next.exercise);
     next.caffeine = normalizeCaffeineSlice(next.caffeine);
 
@@ -2663,6 +2692,7 @@
       activeTopTab: "habits",
       visibleTopTabs: [...TOP_TABS],
       amulet: window.Amulet.buildTemplate(),
+      ...(Train ? { training: Train.buildTemplate() } : {}),
       habits: cloneData(DEFAULT_HABITS),
       entries: {},
       dayNotes: {},
@@ -3757,7 +3787,7 @@
     if (!exerciseId || !validExerciseIds.has(exerciseId)) {
       exerciseId = DEFAULT_EXERCISES[0].id;
     }
-    return {
+    const entry = {
       id: String(raw.id || `wk_${generateId()}`),
       muscleGroups,
       exerciseId,
@@ -3766,6 +3796,10 @@
       e1rm: hasPR ? roundTo(calcE1rm(weight, reps), 1) : 0,
       createdAt: String(raw.createdAt || new Date().toISOString()),
     };
+    // Sessions finished in the Train folder are marked so Train can count them
+    // exactly and undo them; the Exercise folder shows them as normal sessions.
+    if (typeof raw.trainId === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(raw.trainId)) entry.trainId = raw.trainId;
+    return entry;
   }
 
   // ---------------------------------------------------------------------------
@@ -3930,6 +3964,31 @@
     ex.workouts[date].push(workout);
     persistState();
     return { workout, dateKey: date };
+  }
+
+  function logTrainWorkout(dateKey, muscleGroups, trainId) {
+    const ex = state.exercise;
+    const date = entryDate(dateKey);
+    const groups = (muscleGroups || []).filter((g) => MUSCLE_GROUPS.includes(g));
+    if (!date || !groups.length) return null;
+    const validIds = new Set(ex.exercises.map((e) => e.id));
+    const workout = normalizeWorkoutEntry(
+      { muscleGroups: groups, exerciseId: DEFAULT_EXERCISES[0].id, weight: 0, reps: 0, createdAt: new Date().toISOString(), trainId },
+      validIds,
+    );
+    if (!workout) return null;
+    if (!ex.workouts[date]) ex.workouts[date] = [];
+    ex.workouts[date].push(workout);
+    return workout;
+  }
+
+  function removeTrainWorkouts(trainId) {
+    const ex = state.exercise;
+    Object.keys(ex.workouts).forEach((dateKey) => {
+      const kept = (ex.workouts[dateKey] || []).filter((w) => w.trainId !== trainId);
+      if (kept.length) ex.workouts[dateKey] = kept;
+      else delete ex.workouts[dateKey];
+    });
   }
 
   function exUpdateWorkout(dateKey, workoutId, patch) {
@@ -4109,7 +4168,8 @@
       input.disabled = input.checked && visible.length === 1;
     });
     document.body.classList.toggle("amulet-active", tab === "amulet");
-    document.querySelector('meta[name="theme-color"]').content = tab === "amulet" ? "#e8e9ee" : "#151515";
+    document.body.classList.toggle("train-active", tab === "train");
+    document.querySelector('meta[name="theme-color"]').content = tab === "amulet" || tab === "train" ? "#e8e9ee" : "#151515";
   }
 
   // ===========================================================================
